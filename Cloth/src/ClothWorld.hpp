@@ -39,9 +39,9 @@ private:
         float lambda = 0.0f;
     };
 
-    static constexpr std::size_t columns_ = 18;
-    static constexpr std::size_t rows_ = 13;
-    static constexpr float spacing_ = 0.20f;
+    static constexpr std::size_t columns_ = 10;
+    static constexpr std::size_t rows_ = 4;
+    static constexpr float spacing_ = 0.5f;
     static constexpr float topHeight_ = 3.10f;
     static constexpr float stretchCompliance_ = 2.0e-7f;
     static constexpr float shearCompliance_ = 1.0e-6f;
