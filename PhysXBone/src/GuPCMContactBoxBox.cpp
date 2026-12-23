@@ -12,7 +12,8 @@ namespace physx::Gu
 {
 static float CalculatePCMBoxMargin(PxVec3 extents)
 {
-    // GuVecBox.h 中 BOX_MARGIN_RATIO = 0.15，长度标度取 1 m。
+    // 真实 GuVecBox.h 用 BOX_MARGIN_RATIO 给 manifold 一个“可以复用”的
+    // 位移尺度。这个教学版本固定使用 0.15，并以最短半边和 1 m 取较小值。
     return 0.15f * std::min({extents.x, extents.y, extents.z, 1.0f});
 }
 
@@ -20,8 +21,13 @@ bool PersistentContactManifold::refreshContactPoints(PxVec3 aToB, float projectB
 {
     for (auto& point : mContactPoints)
     {
-        // 在 B 的局部坐标系中重新比较两个锚点。法向分量是新间距。
+        // mLocalPointA 和 mLocalPointB 都在 shape1 的局部坐标系表达。
+        // aToB = poseA.p - poseB.p，所以把 A 的锚点平移到 B 的坐标系后，
+        // 就可以和 B 的锚点比较。
         const PxVec3 delta = aToB + point.mLocalPointA - point.mLocalPointB;
+
+        // 沿旧法线的投影是新的 separation。切向残差越大，说明接触点已经
+        // 从原来的接触面滑走，不能继续复用。
         point.separation = delta.dot(mLocalNormal);
         const PxVec3 tangent = delta - mLocalNormal * point.separation;
         if (tangent.dot(tangent) > projectBreakingThreshold * projectBreakingThreshold)
@@ -32,11 +38,13 @@ bool PersistentContactManifold::refreshContactPoints(PxVec3 aToB, float projectB
 
 bool PersistentContactManifold::invalidate_BoxConvex(PxVec3 aToB, PxVec3 extentSum, float minMargin) const
 {
-    // 只复用完整的面接触。边角的法线可能随很小的位移而改变。
+    // 这里的简化实现只复用完整的四点面接触。真实 PCM 还会根据点数、
+    // 旋转四元数和凸体半径使用更完整的 invalidate 阈值表。
     if (mContactPoints.size() != 4)
         return true;
 
-    // 即使只滑动一点，也可能刚好越过盒边。此时必须重算最近点距离。
+    // 即使只滑动一点，也可能刚好越过盒边。切向投影失效时必须重新算
+    // 最近点距离，否则 manifold 可能继续报告已经离开的旧接触。
     for (int i = 0; i < 3; ++i)
         if (mLocalNormal[i] == 0 && std::abs(aToB[i]) >= extentSum[i])
             return true;
@@ -59,11 +67,15 @@ void PersistentContactManifold::addManifoldContactsToContactBuffer(PxContactBuff
 static void calculateContacts(PxVec3 lower, PxVec3 upper, int axis, float separation,
                               PersistentContactManifold& manifold)
 {
-    // 在另外两条轴上沿矩形绕一圈。退化成线段或点时只存不同的顶点。
+    // 法线轴已经确定，另外两条轴上的 [lower, upper] 是两个盒子的投影
+    // 交集。取这个矩形的四个角，就得到一个面接触的候选 manifold。
+    // 如果交集退化成线段或点，只保留不重复的顶点。
     const int u = (axis + 1) % 3;
     const int v = (axis + 2) % 3;
     auto addContact = [&](float coordU, float coordV)
     {
+        // pointB 在 shape1 的局部坐标中。沿法线反推 separation 后得到
+        // shape0 上对应的局部锚点 pointA。
         PxVec3 pointB = upper;
         pointB[u] = coordU;
         pointB[v] = coordV;
@@ -85,7 +97,8 @@ static void calculateContacts(PxVec3 lower, PxVec3 upper, int axis, float separa
 static void doBoxBoxGenerateContacts(PxVec3 aToB, PxVec3 extentA, PxVec3 extentB,
                                      float contactDist, PersistentContactManifold& manifold)
 {
-    // 轴对齐时，两个盒子的分离轴只剩 X、Y、Z。所有计算都在 B 的局部空间。
+    // 轴对齐时，SAT 的候选分离轴只剩 X、Y、Z。所有计算都在 shape1
+    // 的局部空间，aToB 是 shape0 中心相对 shape1 中心的位置。
     PxVec3 gap;
     PxVec3 closestDelta;
     int axis = 0;
@@ -102,12 +115,14 @@ static void doBoxBoxGenerateContacts(PxVec3 aToB, PxVec3 extentA, PxVec3 extentB
         }
     }
 
-    // 有间隙时用最近点距离，避免把对角线上的 AABB 重叠误判为接触。
-    // 已穿透时选穿透最浅的轴，沿它将 A 推出 B。
+    // AABB 可能在角部重叠，但两个盒子的真实表面仍有距离。记录有间隙的
+    // 轴数量，两个或三个轴有 gap 时要走最近角点分支。
     float separation = gap[axis];
     PxVec3 normal;
     if (separatedAxes >= 2)
     {
+        // 最近点距离是各分离轴 gap 的欧氏长度。它小于 contactDist 时才
+        // 生成一个角-角接触点。
         separation = std::sqrt(closestDelta.dot(closestDelta));
         if (separation > contactDist)
             return;
@@ -128,7 +143,9 @@ static void doBoxBoxGenerateContacts(PxVec3 aToB, PxVec3 extentA, PxVec3 extentB
         return;
     }
 
-    // 只有一条轴分离时仍是两个平行面的接近，保持面上的 contact manifold。
+    // 只有一条轴分离，或者已经穿透时，使用最浅的轴作为法线，继续生成
+    // 两个平行面投影的交集。穿透时 separation 为负，这正是接触约束要
+    // 处理的位置误差。
     if (separatedAxes == 1)
         separation = gap[axis];
     normal[axis] = aToB[axis] < 0 ? -1.0f : 1.0f;
@@ -153,6 +170,8 @@ static void doBoxBoxGenerateContacts(PxVec3 aToB, PxVec3 extentA, PxVec3 extentB
 void pcmContactBoxBox(const PxRigidActor& shape0, const PxRigidActor& shape1, float contactDist,
                       PersistentContactManifold& manifold, PxContactBuffer& contacts)
 {
+    // 这是 GuPCMContactBoxBox.cpp 的教学版入口。先尝试刷新旧 manifold，
+    // 只有接触点失效时才重新做几何生成。
     const PxVec3 extents0 = std::get<PxBoxGeometry>(shape0.shape.geometry).halfExtents;
     const PxVec3 extents1 = std::get<PxBoxGeometry>(shape1.shape.geometry).halfExtents;
     const PxVec3 aToB = shape0.globalPose.p - shape1.globalPose.p;
@@ -161,6 +180,7 @@ void pcmContactBoxBox(const PxRigidActor& shape0, const PxRigidActor& shape1, fl
     const bool valid = manifold.refreshContactPoints(aToB, 0.8f * minMargin);
     if (!valid || manifold.invalidate_BoxConvex(aToB, extents0 + extents1, minMargin))
     {
+        // 重新生成前清除旧锚点，并记录这次生成时的相对位置。
         manifold.mContactPoints.clear();
         manifold.mRelativeTransform = aToB;
         doBoxBoxGenerateContacts(aToB, extents0, extents1, contactDist, manifold);

@@ -10,6 +10,9 @@
 
 namespace physx
 {
+// PhysX 里的 PxVec3 是最常见的跨模块值类型。
+// 这里保留 x/y/z、下标访问、加减、缩放和点积，刚好够本例的 AABB
+// 和窄相公式使用。真实 SDK 还提供 SIMD 版本、长度、归一化等更多运算。
 struct PxVec3
 {
     float x = 0, y = 0, z = 0;
@@ -23,7 +26,9 @@ struct PxVec3
     float dot(PxVec3 v) const { return x * v.x + y * v.y + z * v.z; }
 };
 
-// 只允许平移，所有盒子的局部轴与世界轴一致。
+// 只保留平移，所有盒子的局部轴与世界轴一致。
+// 真实 PxTransform 还包含四元数 q。旋转会影响 AABB 计算和盒-盒窄相，
+// 所以本骨架明确把它排除，让你先看清位置如何沿碰撞管线传递。
 struct PxTransform
 {
     PxVec3 p;
@@ -37,6 +42,8 @@ struct PxBounds3
 struct PxSphereGeometry { float radius; };
 struct PxBoxGeometry { PxVec3 halfExtents; };
 
+// 几何类型是窄相分派的索引。
+// 真实 PhysX 的枚举还包含 capsule、convex mesh、triangle mesh 等类型。
 struct PxGeometryType
 {
     enum Enum { eSPHERE, eBOX, eGEOMETRY_COUNT };
@@ -44,7 +51,12 @@ struct PxGeometryType
 
 struct PxShape
 {
+    // 为了让示例保持小，一个 shape 直接保存一种几何。
+    // 真实 PxShape 还引用 PxMaterial，并由 PxRigidActor 通过 getShapes() 管理。
     std::variant<PxSphereGeometry, PxBoxGeometry> geometry;
+
+    // 接触偏移是“提前生成接触”的距离范围，不是穿透深度。
+    // 两个 shape 的 contactOffset 会在窄相中相加。
     float contactOffset = 0.02f;
 
     PxGeometryType::Enum getGeometryType() const
@@ -61,6 +73,8 @@ struct PxActorType
 
 struct PxRigidActor
 {
+    // PhysXBone 让一个 actor 直接内嵌一个 shape，真实 PhysX 则通过 shape
+    // interaction 把 actor、shape 和内部 simulation 对象连接起来。
     const char* name;
     PxActorType::Enum type;
     PxShape shape;
@@ -70,7 +84,10 @@ struct PxRigidActor
 struct PxContactPoint
 {
     PxVec3 point;
-    PxVec3 normal;  // 从 shape1 指向 shape0
+    // 约定法线从 shape1 指向 shape0。后续 solver 会使用这个方向建立约束。
+    // 本骨架只生成检测结果，不执行 solver。
+    PxVec3 normal;
+    // separation > 0 表示两表面还有间隙，separation < 0 表示已经穿透。
     float separation;
 };
 }

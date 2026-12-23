@@ -3,7 +3,9 @@ project(PhysXBone LANGUAGES CXX)
 
 add_executable(PhysXBone
     src/main.cpp
-    src/ScPipeline.cpp
+    src/NpScene.cpp
+    src/ScScene.cpp
+    src/ScNPhaseCore.cpp
     src/BpAABBManager.cpp
     src/PxcNpBatch.cpp
     src/GuPCMContactBoxBox.cpp)

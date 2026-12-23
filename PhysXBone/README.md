@@ -12,15 +12,23 @@ cmake --build build --target PhysXBone
 
 程序会依次把 `Box` 放到 `Ground` 上方、接近接触、穿入、离开，并打印 `FOUND`、`PERSISTS`、`LOST`。旁边的 `Sphere` 用来展示 broadphase 的 AABB 候选不等于几何接触。示例固定使用 `1 / 60 s` 作为传给 `simulate` 的步长，但本骨架不做重力、solver 或位姿积分，`main.cpp` 直接设置每一帧的位姿。
 
+## 架构说明
+
+先读 [ARCHITECTURE.md](ARCHITECTURE.md)，它解释每个文件的职责、对象拥有关系，以及 `Ground / Box` 从 pose 到 contact point 的具体数值变化。
+
+## 带读教程
+
+完整的逐步阅读教程见 [READING_GUIDE.md](READING_GUIDE.md)。它包含调用链、调试断点、变量观察清单、真实 PhysX 源码对应位置和练习。
+
 ## 建议阅读顺序
 
 1. `main.cpp` 创建三个 actor，设置 `filterShader` 和 `onContact`，然后调用 `scene.simulate(fixedStep)` 与 `scene.fetchResults()`。
-2. `ScPipeline.cpp` 查看 `NpScene::simulate`。它同步执行 `Sc::Scene::collideStep` 和 `advanceStep`，对应真实 PhysX 的任务图入口。
+2. `NpScene.cpp` 查看 `NpScene::simulate`，再到 `ScScene.cpp` 查看 `Sc::Scene::simulate`。前者管理 public 生命周期，后者编排 `collideStep` 和 `advanceStep`。
 3. `BpAABBManager.cpp` 查看 `updateBPFirstPass`、`updateBPSecondPass` 和 `postBroadPhase`。这里把 shape 变成 AABB，并输出 `mCreatedOverlaps` / `mDestroyedOverlaps`。
-4. `ScPipeline.cpp` 查看 `NPhaseCore::runOverlapFilters` 和 `createShapeInteraction`。过滤通过后会建立 `ShapeInteraction` 与 `PxsContactManager`。
+4. `ScNPhaseCore.cpp` 查看 `NPhaseCore::runOverlapFilters` 和 `createShapeInteraction`。过滤通过后会建立 `ShapeInteraction` 与 `PxsContactManager`。
 5. `PxcNpBatch.cpp` 查看 `PxcDiscreteNarrowPhasePCM`。它按 `PxGeometryType` 查 `g_PCMContactMethodTable`，再进入 `Gu::pcmContactSphereSphere`、`Gu::pcmContactSphereBox` 或 `Gu::pcmContactBoxBox`。
 6. `GuPCMContactBoxBox.cpp` 查看 `PersistentContactManifold`、`refreshContactPoints` 和 `doBoxBoxGenerateContacts`。接触点写入简化的 `PxContactBuffer`。
-7. 回到 `ScPipeline.cpp` 的 `processNarrowPhaseTouchEvents`，最后在 `fetchResults` 中调用 `PxSimulationEventCallback::onContact`。
+7. 回到 `ScScene.cpp` 的 `processNarrowPhaseTouchEvents`，最后在 `NpScene.cpp` 的 `fetchResults` 中调用 `PxSimulationEventCallback::onContact`。
 
 ## 与 PhysX 源码的对照
 
