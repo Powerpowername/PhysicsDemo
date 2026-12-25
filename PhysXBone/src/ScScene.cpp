@@ -22,26 +22,44 @@ void processContactManagers(ShapeInteractions& pairs)
 }
 }
 
-void Scene::simulate(PxSimulationFilterShader filterShader)
+void Scene::simulate(float elapsedTime, PxSimulationFilterShader filterShader)
 {
-    // 真实 Sc::Scene::simulate 会把 collide 和 advance 接到 task graph。
-    // 这里按依赖顺序同步执行，架构上仍然分成两个阶段。
+    // 真实 Sc::Scene::simulate 会把动力学、collide 和 advance 接到 task graph。
+    // 这里先用固定步长推进最小线性状态，再按依赖顺序同步执行碰撞阶段。
+    integrateBodies(elapsedTime);
     collideStep(filterShader);
     advanceStep();
+}
+
+void Scene::integrateBodies(float elapsedTime)
+{
+    // 这是半隐式 Euler 的最小形式。先更新速度，再用新速度更新位置。
+    // 当前骨架没有 solver，所以接触检测不会把 Box 停在 Ground 上，
+    // 这个函数只用于让 elapsedTime 真正改变下一帧的 pose。
+    constexpr PxVec3 gravity{0.0f, -9.81f, 0.0f};
+    for (auto* actor : mActors)
+    {
+        if (actor->type != PxActorType::eRIGID_DYNAMIC)
+            continue;
+
+        actor->linearVelocity = actor->linearVelocity + gravity * elapsedTime;
+        actor->globalPose.p = actor->globalPose.p + actor->linearVelocity * elapsedTime;
+    }
 }
 
 void Scene::collideStep(PxSimulationFilterShader filterShader)
 {
 
 
-    // 第一步，检测上一帧已经存在的 pair。
-    // 例如第二帧的 Ground/Box 已经在 mNarrowPhasePairs 中，先走这里，
-    // 这样它可以继续产生 PERSISTS 或在几何分离时变成无 contact。
+    // 第一步，处理已经创建过 manager 的 pair。
+    // “已经创建过”描述的是 manager 的生命周期，不是上一帧的 contact 结果。
+    // integrateBodies 已经把 actor 移到本帧位置；下面的窄相会清空 mOutput，
+    // 再用这个新位置重新计算本帧 contact。mCache 只作为跨帧复用的 PCM 缓存。
     processContactManagers(mNPhaseCore.mNarrowPhasePairs);
 
-    // 第二步，把所有 actor 的当前 pose 变成 AABB。
+    // 第二步，把所有 actor 的当前 pose 变成当前帧 AABB。
     mAABBManager.updateBPFirstPass(mActors);
-    // 第三步，重新计算当前帧的 AABB overlap 集合，并和上一帧做差分。
+    // 第三步，重新计算当前帧的 AABB overlap 集合，并和上一帧的集合做差分。
     mAABBManager.updateBPSecondPass(mActors);
     mAABBManager.postBroadPhase();
 

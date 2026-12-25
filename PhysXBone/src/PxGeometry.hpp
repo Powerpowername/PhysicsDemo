@@ -79,6 +79,9 @@ struct PxRigidActor
     PxActorType::Enum type;
     PxShape shape;
     PxTransform globalPose;
+    // 最小动力学状态。PhysXBone 只用线速度演示时间步如何推进 pose，
+    // 暂不加入角速度、质量、力和 solver。
+    PxVec3 linearVelocity{};
 };
 
 struct PxContactPoint

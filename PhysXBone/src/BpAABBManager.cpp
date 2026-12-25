@@ -33,7 +33,7 @@ PxBounds3 computeBounds(const PxShape& shape, const PxTransform& pose)
 }
 }
 
-void AABBManager::updateBPFirstPass(const std::vector<const PxRigidActor*>& actors)
+void AABBManager::updateBPFirstPass(const std::vector<PxRigidActor*>& actors)
 {
     // 真实 PhysX 在这里消费 dirty shapes，把 ShapeSim 的 pose 写进
     // transform cache 和 BoundsArray。教学版本没有 dirty-list，直接遍历全部 actor。
@@ -42,7 +42,7 @@ void AABBManager::updateBPFirstPass(const std::vector<const PxRigidActor*>& acto
         mBoundsArray.push_back(computeBounds(actor->shape, actor->globalPose));
 }
 
-void AABBManager::updateBPSecondPass(const std::vector<const PxRigidActor*>& actors)
+void AABBManager::updateBPSecondPass(const std::vector<PxRigidActor*>& actors)
 {
     // 真实默认 broadphase 是 ABP。这里用“按 minimum.x 排序，再扫描”的方式
     // 替代复杂的空间数据结构，保留它最重要的输出，也就是 AABB overlap pair。

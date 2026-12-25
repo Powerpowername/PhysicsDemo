@@ -29,10 +29,10 @@ class AABBManager
 {
 public:
     // 把 actor 的 shape 和 pose 转成当前帧的 bounds。
-    void updateBPFirstPass(const std::vector<const PxRigidActor*>& actors);
+    void updateBPFirstPass(const std::vector<PxRigidActor*>& actors);
 
     // 根据当前 bounds 计算 AABB 候选集合。
-    void updateBPSecondPass(const std::vector<const PxRigidActor*>& actors);
+    void updateBPSecondPass(const std::vector<PxRigidActor*>& actors);
 
     // 把当前集合和上一帧集合做差分。
     void postBroadPhase();

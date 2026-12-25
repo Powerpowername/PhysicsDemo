@@ -30,10 +30,10 @@ void NpScene::simulate(float elapsedTime)
     if (!std::isfinite(elapsedTime) || elapsedTime <= 0)
         throw std::invalid_argument("simulate requires a positive finite time step");
 
-    // 本骨架检查 fixedStep，但不使用它做重力或积分。main.cpp 已经直接
-    // 修改了 pose，所以这一帧只研究“当前 pose 如何产生碰撞结果”。
+    // elapsedTime 会传入 Sc::Scene，用于推进动态 actor 的线速度和 pose。
+    // 碰撞检测随后读取推进后的当前 pose。
     mResultsPending = true;
-    mScene.simulate(mFilterShader);
+    mScene.simulate(elapsedTime, mFilterShader);
 }
 
 void NpScene::fetchResults()

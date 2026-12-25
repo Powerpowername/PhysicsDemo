@@ -22,7 +22,7 @@ public:
     // 场景只保存 actor 地址，不复制 actor。调用方必须保证 actor 的生命周期。
     void addActor(PxRigidActor& actor);
 
-    // elapsedTime 是固定物理步长。这个骨架检查它，但不执行积分。
+    // elapsedTime 是固定物理步长。它会传入 Sc::Scene 推进动态 actor 的 pose。
     void simulate(float elapsedTime);
 
     // 发送当前帧的 contact reports，然后允许下一帧 simulate。

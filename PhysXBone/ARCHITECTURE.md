@@ -10,7 +10,9 @@ NpScene
   public facade：管理 simulate/fetchResults 生命周期
       ↓
 Sc::Scene
-  场景编排：安排一帧的 collideStep 和 advanceStep
+  场景编排：先推进时间，再安排一帧的 collideStep 和 advanceStep
+      ├──────────────→ integrateBodies
+      │                 gravity + elapsedTime → 当前 pose
       ├──────────────→ Bp::AABBManager
       │                 宽相：pose → AABB → candidate pairs
       │
@@ -60,7 +62,7 @@ fetchResults → fireQueuedContactCallbacks → main.cpp::onContact
 ```text
 NpScene
 └── Sc::Scene mScene
-    ├── vector<const PxRigidActor*> mActors
+    ├── vector<PxRigidActor*> mActors
     ├── Bp::AABBManager mAABBManager
     │   ├── mBoundsArray
     │   ├── mPreviousPairs
@@ -78,7 +80,7 @@ NpScene
 
 ## 一帧的真实数据变化
 
-以 `main.cpp` 中 `Box.y = 0.53` 为例。
+下面用 `Box.y = 0.53` 做一个单步几何算例。当前 `main.cpp` 从 `y = 2.0` 释放 Box，积分到接近这个高度时会走同一套计算。
 
 ### 1. 应用给出 pose
 
@@ -175,6 +177,66 @@ advanceStep
 
 如果不做第二趟，新进入的 `Ground/Box` 要等到下一帧才有 contact，`FOUND` 会晚一帧出现。真实 PhysX 对应的函数是 `Sc::Scene::secondPassNarrowPhase` 和 `PxsNphaseImplementationContext::secondPassUpdateContactManager`。
 
+### 第 33 帧不会把同一个 pair 算两次
+
+假设第 32 帧结束时状态是。
+
+```text
+mNarrowPhasePairs    = { Ground/Box }
+mNewNarrowPhasePairs = { }
+```
+
+第 33 帧先执行。
+
+```cpp
+processContactManagers(mNPhaseCore.mNarrowPhasePairs);
+```
+
+这一次只处理 `Ground/Box` 一次。随后 broadphase 发现它仍然是当前 AABB pair，所以。
+
+```text
+mCreatedOverlaps   = { }
+mDestroyedOverlaps = { }
+mNewNarrowPhasePairs = { }
+```
+
+因此后面的。
+
+```cpp
+processContactManagers(mNPhaseCore.mNewNarrowPhasePairs);
+```
+
+循环次数为零。第 33 帧的旧 pair 只做了一次窄相、一次宽相，没有再次窄相。
+
+### 为什么已有 manager 可以先做窄相
+
+已有 manager 的窄相读取当前 actor 的 `globalPose` 和 PCM cache。它不读取当前帧的 AABB 结果。`integrateBodies` 完成后，已有 manager 就可以使用当前 pose 重新生成当前帧 contact。
+
+真实 PhysX 会把下面两类工作放入 task graph，让它们重叠执行。
+
+```text
+任务 A  已有 manager 的窄相
+任务 B  当前帧 dirty shape、AABB 和 broadphase
+```
+
+任务 B 完成后，只有新创建的 manager 需要进入第二批窄相。已有 pair 不会在第二批重新处理。
+
+### 先宽相再统一窄相也能成立
+
+一个同步教学实现可以改成下面的顺序。
+
+```text
+integrate
+    ↓
+当前帧 broadphase
+    ↓
+filter 并创建新 manager
+    ↓
+遍历当前所有 manager，统一做一次窄相
+```
+
+这种写法更容易阅读，也可以得到正确的碰撞结果。PhysX 保留当前的分批方式，主要为了让已有 manager 的窄相不必等待 broadphase 完成。PhysXBone 保留这个结构，是为了帮助你把源码中的任务调度和 pair 生命周期对应起来。
+
 ## 这套架构和真实 PhysX 的对应
 
 | PhysXBone | 真实 PhysX 入口 |
@@ -191,9 +253,11 @@ advanceStep
 
 ## 当前边界
 
+`Sc::Scene::integrateBodies` 在碰撞阶段前做最小的线性时间推进。它让 `elapsedTime` 真正改变动态 actor 的 pose，但不负责接触后的速度修正。
+
 这次拆分改善的是阅读边界，不是把 PhysX 的全部实现复制过来。PhysXBone 仍然明确省略。
 
-- solver、contact preparation、island、重力和位姿积分
+- solver、contact preparation、island、冲量响应和 active actor 写回
 - 旋转盒、capsule、convex、mesh、heightfield
 - trigger、CCD、sleep、filter data 和完整 pair filtering
 - SIMD、压缩 contact stream、并行 task graph 和 GPU pipeline

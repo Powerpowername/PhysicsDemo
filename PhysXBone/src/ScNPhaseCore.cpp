@@ -33,7 +33,8 @@ void NPhaseCore::createShapeInteraction(const Bp::BroadPhasePair& pair, const Px
         std::swap(unit.actor0, unit.actor1);
 
     // 这里创建的是“窄相状态”，还不是 contact point。
-    // mCache 为空，mOutput 为空。真正的接触会在 Scene 的第二趟窄相里生成。
+    // mCache 为空，mOutput 为空。当前 Scene::simulate 还没有结束，
+    // advanceStep 会在同一帧立刻消费 mNewNarrowPhasePairs 并生成 contact。
     PxsContactManager manager{unit, {}, {}};
     mNewNarrowPhasePairs.emplace(pair, ShapeInteraction{pairFlags, std::move(manager)});
 }

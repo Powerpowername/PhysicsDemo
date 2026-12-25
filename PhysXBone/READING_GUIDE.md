@@ -6,7 +6,7 @@
 
 PhysXBone 现在按职责拆成多个文件。先读 [ARCHITECTURE.md](ARCHITECTURE.md)，再按本教程逐个文件阅读。
 
-PhysXBone 只保留这条碰撞检测主链。它没有实现求解器、重力积分、旋转、CCD、GPU 和并行任务图。读懂这份代码以后，再去看真实 PhysX 的同名函数，会更容易区分主流程和工程细节。
+PhysXBone 只保留这条碰撞检测主链，并加入了一个最小的重力和线性位姿积分。它没有实现求解器、旋转、CCD、GPU 和并行任务图。读懂这份代码以后，再去看真实 PhysX 的同名函数，会更容易区分主流程和工程细节。
 
 ---
 
@@ -22,9 +22,10 @@ main.cpp
   │    │
   │    └─ NpScene::simulate
   │         └─ Sc::Scene::simulate
+  │              ├─ integrateBodies(elapsedTime)      先更新动态 actor 的 pose
   │              ├─ collideStep
+  │              │    ├─ processContactManagers       已有 manager 的当前帧窄相
   │              │    ├─ AABBManager::updateBPFirstPass
-  │              │    ├─ processContactManagers       已有 pair 的窄相
   │              │    ├─ AABBManager::updateBPSecondPass
   │              │    ├─ AABBManager::postBroadPhase
   │              │    └─ NPhaseCore::runOverlapFilters
@@ -57,15 +58,14 @@ cmake --build build --target PhysXBone
 你会看到类似下面的结果。
 
 ```text
-Box.y = 0.530 m
-  filterShader  Ground / Box  新增 AABB 重叠
+frame = 0  Box.y(before simulate) = 2.000 m
+  Box.y(after  simulate) = 1.997 m, velocity.y = -0.164 m/s
+
+...
+
+frame = 32  Box.y(before simulate) = 0.561 m
   onContact     Box / Ground  FOUND  points=4
-
-Box.y = 0.510 m
-  onContact     Box / Ground  PERSISTS  points=4
-
-Box.y = 0.560 m
-  onContact     Box / Ground  LOST  points=0
+  Box.y(after  simulate) = 0.471 m, velocity.y = -5.396 m/s
 ```
 
 建议同时打开三个窗口。
@@ -112,7 +112,7 @@ PxRigidActor sphere{... PxActorType::eRIGID_STATIC ...};
 | actor | 类型 | 作用 | 初始位置 |
 | --- | --- | --- | --- |
 | `Ground` | `eRIGID_STATIC` | 地面盒子 | `y = -0.5` |
-| `Box` | `eRIGID_DYNAMIC` | 被检测的动态盒子 | `y = 0.56` |
+| `Box` | `eRIGID_DYNAMIC` | 被检测的动态盒子 | `y = 2.0` |
 | `Sphere` | `eRIGID_STATIC` | AABB 候选示例 | `(0.75, 0.30, 0.75)` |
 
 注意，`PxRigidActor` 在 PhysXBone 里直接内嵌了一个 `PxShape`。真实 PhysX 允许一个 actor 挂多个 shape，所以这里的对象关系是教学简化。
@@ -137,9 +137,8 @@ pairFlags = PxPairFlag::eDETECT_DISCRETE_CONTACT
 再看循环。
 
 ```cpp
-for (float height : {0.56f, 0.53f, 0.51f, 0.49f, 0.51f, 0.56f})
+for (int frame = 0; frame < 50; ++frame)
 {
-    box.globalPose.p.y = height;
     scene.simulate(fixedStep);
     scene.fetchResults();
 }
@@ -148,11 +147,11 @@ for (float height : {0.56f, 0.53f, 0.51f, 0.49f, 0.51f, 0.56f})
 这里有一个重要判断。
 
 - `simulate()` 接收固定步长
-- 这个骨架不会根据步长计算重力或移动盒子
-- `main.cpp` 直接给出每一帧的位姿
-- 因此现在学习的是碰撞检测，不是刚体运动
+- `Sc::Scene::integrateBodies` 用这个步长先更新动态 actor 的速度和 pose
+- 后面的 AABB 和窄相都读取这个更新后的当前 pose
+- 因为没有 solver，接触只会被报告，不会把盒子停住
 
-读到这里时，先自己预测事件。
+读到这里时，先观察 `main.cpp` 打印的 `before simulate`、`after simulate` 和 `velocity.y`。下面的高度表是几何状态练习，不是当前 `main.cpp` 手动设置的一组高度。
 
 | 高度 | 几何状态 | 预期事件 |
 | --- | --- | --- |
@@ -176,7 +175,7 @@ void NpScene::simulate(float elapsedTime)
     if (!std::isfinite(elapsedTime) || elapsedTime <= 0)
         throw std::invalid_argument(...);
     mResultsPending = true;
-    mScene.simulate(mFilterShader);
+    mScene.simulate(elapsedTime, mFilterShader);
 }
 ```
 
@@ -194,7 +193,14 @@ simulate → 任务运行中 → fetchResults → 可以开始下一帧
 
 ### `elapsedTime`
 
-PhysX API 需要时间步。PhysXBone 检查这个值是正数且有限，然后把它交给场景入口。碰撞检测本身只读取当前位姿，所以骨架里没有使用它进行积分。
+PhysX API 需要时间步。PhysXBone 检查这个值是正数且有限，然后把它交给场景入口。`Sc::Scene::integrateBodies` 用它执行半隐式 Euler 的最小积分。
+
+```cpp
+actor->linearVelocity = actor->linearVelocity + gravity * elapsedTime;
+actor->globalPose.p = actor->globalPose.p + actor->linearVelocity * elapsedTime;
+```
+
+所以这一帧的流程是先产生新的当前 pose，再用这个 pose 计算 AABB 和 contact。这里没有 solver，接触点不会反过来修改速度。
 
 ### 对应真实源码
 
@@ -213,8 +219,9 @@ physx/source/physx/src/NpScene.cpp
 打开 `PhysXBone/src/ScScene.cpp`，查看 `Sc::Scene::simulate`。
 
 ```cpp
-void Scene::simulate(PxSimulationFilterShader filterShader)
+void Scene::simulate(float elapsedTime, PxSimulationFilterShader filterShader)
 {
+    integrateBodies(elapsedTime);
     collideStep(filterShader);
     advanceStep();
 }
@@ -224,11 +231,11 @@ void Scene::simulate(PxSimulationFilterShader filterShader)
 
 ### `collideStep`
 
-它负责从当前位姿得到候选 pair，并对已有 pair 做窄相检测。
+它负责对已经有 manager 的 pair 做一次窄相，并根据本帧新计算的 AABB 找到新候选 pair。这里的“已有 pair”是已有的 manager 对象，不是上一帧的 contact 点。
 
 ### `advanceStep`
 
-它负责处理本帧新注册的 pair，更新接触状态，并排入回调。
+它负责对本帧 filter 后新注册的 pair 做一次窄相，更新接触状态，并排入回调。
 
 这里的 `advanceStep` 名字来自 PhysX 的阶段命名。PhysXBone 没有实现真实的 `DyDynamics`、constraint preparation 和 solver，所以不要把它理解成“已经推进了刚体速度”。
 
@@ -297,7 +304,7 @@ std::set_difference(mPairs.begin(), mPairs.end(),
                     std::back_inserter(mCreatedOverlaps));
 ```
 
-这里把当前帧和上一帧比较。
+这里把当前帧和上一帧的 AABB 候选集合比较。这个比较只用于得到 created/destroyed overlap，不代表窄相结果被延迟到下一帧。
 
 | 容器 | 含义 |
 | --- | --- |
@@ -388,7 +395,65 @@ mNPhaseCore.mNarrowPhasePairs.merge(mNPhaseCore.mNewNarrowPhasePairs);
 
 为什么新 pair 要再检测一次？
 
-因为这个 pair 是本帧 broadphase 才发现并通过过滤的。如果只检测旧的 `mNarrowPhasePairs`，新 pair 会晚一帧才产生接触事件。真实 PhysX 也有对应的第二趟窄相。
+因为这个 pair 是本帧 broadphase 才发现并通过过滤的。在 broadphase 之前，它还不存在于 `mNarrowPhasePairs`，所以不可能被第一批 manager 遍历到。`advanceStep` 立刻对 `mNewNarrowPhasePairs` 做第一次窄相，保证 `FOUND` 在本帧产生。真实 PhysX 也有对应的第二趟窄相。
+
+这里的“第二趟”是两批 pair 的调度名称，不是同一个 pair 的 contact 被无意义地算两遍。
+
+```text
+已有 manager 的 pair
+    使用本帧 integrate 后的 pose，计算一次本帧 contact
+
+本帧 broadphase 新发现的 pair
+    filter 创建 manager
+    使用同一个本帧 pose，计算一次本帧 contact
+```
+
+因此 `mNarrowPhasePairs` 里保存的是可复用的 manager 和 PCM cache，不是上一帧冻结的接触点。`PxcDiscreteNarrowPhasePCM` 每次调用都会重新写当前帧的 `mOutput`。
+
+### 第 33 帧不会重复处理 Ground/Box
+
+假设第 32 帧结束时。
+
+```text
+mNarrowPhasePairs    = { Ground/Box }
+mNewNarrowPhasePairs = { }
+```
+
+第 33 帧的执行顺序是。
+
+```text
+1. processContactManagers(mNarrowPhasePairs)
+   处理 Ground/Box 一次
+
+2. updateBPFirstPass / updateBPSecondPass / postBroadPhase
+   重新计算当前 AABB
+
+3. mCreatedOverlaps 为空
+   不创建新 manager
+
+4. processContactManagers(mNewNarrowPhasePairs)
+   mNewNarrowPhasePairs 为空，循环次数为零
+```
+
+所以第 33 帧的 Ground/Box 只做了一次窄相。第二个 `processContactManagers` 只服务于本帧刚刚创建的 manager。
+
+### 为什么不用当前 AABB 先筛掉已有 manager
+
+已有 manager 的窄相和当前 broadphase 都使用 `integrateBodies` 之后的 actor pose。窄相读取几何和 PCM cache，broadphase 读取 shape 的 AABB。两项工作可以由真实 PhysX 的 task graph 同时启动。
+
+如果把它们改成同步教学流程，下面的写法也成立。
+
+```text
+integrate
+    ↓
+broadphase
+    ↓
+filter 并创建新 manager
+    ↓
+遍历当前所有 manager，统一做一次窄相
+```
+
+这种写法能减少对本帧已经离开 AABB 的 manager 做窄相，阅读起来也更直接。PhysX 使用分批方式的主要原因是让已有 manager 的窄相不等待 broadphase。这个差异属于任务调度，两个方案的 pair 生命周期和当前帧 contact 逻辑仍然相同。
 
 真实源码中可以搜索。
 
@@ -834,9 +899,9 @@ GPU broadphase、GPU narrowphase 和 CUDA task 会增加大量实现细节。先
 
 不用看答案，尝试回答下面的问题。
 
-1. 为什么第一个 `Box.y = 0.56` 没有 `Ground / Box FOUND`？
+1. 为什么 `Box` 还在 `Ground` 上方时，只有 AABB overlap，却没有 `Ground / Box FOUND`？
 2. `mCreatedOverlaps` 和 `mNewNarrowPhasePairs` 有什么区别？
-3. 为什么新 pair 要在 `advanceStep` 再做一次窄相？
+3. 为什么新 pair 要在 `advanceStep` 再做一次窄相？为什么已有 pair 不会在同一帧被第二次窄相？
 4. `contactDist` 是怎样计算的？
 5. `separation = -0.01` 表示什么？
 6. `FOUND` 和 `PERSISTS` 是由哪个变量的前后状态决定的？

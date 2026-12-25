@@ -16,13 +16,14 @@ namespace physx::Sc
 class Scene
 {
 public:
-    void simulate(PxSimulationFilterShader filterShader);
+    void simulate(float elapsedTime, PxSimulationFilterShader filterShader);
     void fireQueuedContactCallbacks(PxSimulationEventCallback callback);
 
     // NpScene 借用 actor 的地址。actor 由应用层创建和持有。
-    std::vector<const PxRigidActor*> mActors;
+    std::vector<PxRigidActor*> mActors;
 
 private:
+    void integrateBodies(float elapsedTime);
     void collideStep(PxSimulationFilterShader filterShader);
     void advanceStep();
     void processNarrowPhaseTouchEvents();

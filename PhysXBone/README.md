@@ -10,7 +10,7 @@ cmake --build build --target PhysXBone
 ./build/PhysXBone/PhysXBone
 ```
 
-程序会依次把 `Box` 放到 `Ground` 上方、接近接触、穿入、离开，并打印 `FOUND`、`PERSISTS`、`LOST`。旁边的 `Sphere` 用来展示 broadphase 的 AABB 候选不等于几何接触。示例固定使用 `1 / 60 s` 作为传给 `simulate` 的步长，但本骨架不做重力、solver 或位姿积分，`main.cpp` 直接设置每一帧的位姿。
+程序从高度 `2 m` 的位置释放动态 `Box`，每帧用 `1 / 60 s` 做一次最小的重力和线性位姿积分，然后打印 AABB 过滤、接触事件以及新的高度。旁边的 `Sphere` 用来展示 broadphase 的 AABB 候选不等于几何接触。这个骨架没有 solver，所以 `Box` 产生接触后仍会继续穿过 `Ground`，这段代码只演示时间推进如何让下一帧使用新的 pose。
 
 ## 架构说明
 
@@ -53,7 +53,7 @@ cmake --build build --target PhysXBone
 - AABB broadphase 用排序后的简单扫描替代 ABP 的并行实现。
 - `PxsContactManager` 保留跨帧 `PersistentContactManifold` 的概念，但省略 SIMD、contact stream 压缩、材质 patch 和完整缓存淘汰。
 - `setContinuation` 任务依赖改成同步函数调用。真实 CPU 流程中已有 pair 的窄相和 broadphase 可以由 task graph 并行。
-- `advanceStep` 只执行新 pair 的第二趟窄相、接触状态和回调队列。没有 `DyContactPrep`、island、solver、冲量、重力、积分和 active actor 写回，因此它是碰撞检测教学骨架，不是可替代 PhysX 的物理引擎。
+- `Sc::Scene::simulate` 包含最小的半隐式 Euler 线性积分，但没有 `DyContactPrep`、island、solver、冲量和 active actor 写回。因此接触不会产生反作用力，动态 `Box` 会穿过 `Ground`，它仍然是碰撞检测教学骨架，不是可替代 PhysX 的物理引擎。
 - 只实现离散 contact filter 和 FOUND/PERSISTS/LOST 三种简化事件，没有 trigger、CCD filter、filter data、sleep、kill/suppress 的完整规则。
 
 当你能从 `mCreatedOverlaps` 跟到 `PxContactBuffer`，再去读真实 PhysX 的 `ScPipeline.cpp` 和 `PxcNpBatch.cpp`，会看到同一条数据流，只是生产代码把它拆成了更多任务、缓存和并行分支。
