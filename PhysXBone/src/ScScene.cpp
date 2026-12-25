@@ -32,14 +32,15 @@ void Scene::simulate(PxSimulationFilterShader filterShader)
 
 void Scene::collideStep(PxSimulationFilterShader filterShader)
 {
-    // 第一步，把所有 actor 的当前 pose 变成 AABB。
-    mAABBManager.updateBPFirstPass(mActors);
 
-    // 第二步，检测上一帧已经存在的 pair。
+
+    // 第一步，检测上一帧已经存在的 pair。
     // 例如第二帧的 Ground/Box 已经在 mNarrowPhasePairs 中，先走这里，
     // 这样它可以继续产生 PERSISTS 或在几何分离时变成无 contact。
     processContactManagers(mNPhaseCore.mNarrowPhasePairs);
 
+    // 第二步，把所有 actor 的当前 pose 变成 AABB。
+    mAABBManager.updateBPFirstPass(mActors);
     // 第三步，重新计算当前帧的 AABB overlap 集合，并和上一帧做差分。
     mAABBManager.updateBPSecondPass(mActors);
     mAABBManager.postBroadPhase();
